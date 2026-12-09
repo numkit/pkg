@@ -48,20 +48,20 @@ void rt_pkg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<V
     } else if (action == "mode") {
         if (args.size() >= 2) {
             if (!args[1].isText()) {
-                throw Error("pkg mode: argument must be 'compat' or 'isolated'");
+                throw Error("pkg mode: argument must be 'standard' or 'isolated'");
             }
             keel::String m = args[1].toString();
             if (m == "isolated" || m == "strict") {
                 coreEngine(ctx).setNamespaceMode(NamespaceMode::Isolated);
-            } else if (m == "compat" || m == "matlab") {
-                coreEngine(ctx).setNamespaceMode(NamespaceMode::Compat);
+            } else if (m == "standard" || m == "global") {
+                coreEngine(ctx).setNamespaceMode(NamespaceMode::Standard);
             } else {
-                throw Error(keel::format("pkg mode: unknown mode '{}' (expected 'compat' or 'isolated')", m));
+                throw Error(keel::format("pkg mode: unknown mode '{}' (expected 'standard' or 'isolated')", m));
             }
         }
         const char *cur = (coreEngine(ctx).namespaceMode() == NamespaceMode::Isolated)
                               ? "isolated"
-                              : "compat";
+                              : "standard";
         if (!outs.empty()) {
             outs[0] = Value::fromString(cur, ctx.engine->allocator());
         }
@@ -129,11 +129,17 @@ void rt_pkg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<V
     }
 }
 
+static constexpr HelpItem kPkgHelp[] = {
+    {"pkg", "pkg(action, [args...])", "Manage, build, install, and load extension toolboxes"},
+};
+
 } // namespace
 
 void install(Engine &engine)
 {
     engine.registerFunction("pkg", &rt_pkg);
+    engine.registerHelpTopic("pkg", "Package manager for extension modules.",
+                             false, keel::ArrayRef<HelpItem>(kPkgHelp));
 }
 
 } // namespace numkit::pkg

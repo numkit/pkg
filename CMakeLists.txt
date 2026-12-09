@@ -74,20 +74,10 @@ target_link_libraries(numkit_pkg
         keel::keel
 )
 
-add_library(numkit_pkg_hook OBJECT src/pkg_hook.cpp)
-target_compile_definitions(numkit_pkg_hook PRIVATE NUMKIT_PKG_STATIC=1)
-target_include_directories(numkit_pkg_hook PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-)
-target_link_libraries(numkit_pkg_hook PRIVATE numkit_engine)
-target_link_libraries(numkit_pkg INTERFACE $<TARGET_OBJECTS:numkit_pkg_hook>)
-
 if(MSVC)
     target_compile_options(numkit_pkg PRIVATE /W4 /MP /bigobj)
-    target_compile_options(numkit_pkg_hook PRIVATE /W4 /MP /bigobj)
 else()
     target_compile_options(numkit_pkg PRIVATE -Wall -Wextra -fPIC)
-    target_compile_options(numkit_pkg_hook PRIVATE -Wall -Wextra -fPIC)
 endif()
 
 if(COMMAND keel_enforce_guidelines)

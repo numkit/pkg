@@ -95,13 +95,13 @@ TEST(PackageManagerTest, PackageManagerTraversalAndCommandInjectionBlocked)
     (void)keel::fs_remove_all(tmpRoot);
 }
 
-TEST(PackageManagerTest, HookAndInstallRegisterPkgBuiltin)
+TEST(PackageManagerTest, InstallRegistersPkgBuiltin)
 {
     numkit::Engine engine;
-    numkit::Engine::runStandardLibraryHooks(engine);
+    numkit::pkg::install(engine);
     EXPECT_TRUE(engine.hasFunction("pkg"));
 
     numkit::Value modeVal = engine.eval("pkg('mode');");
     EXPECT_TRUE(modeVal.isText());
-    EXPECT_EQ(modeVal.toString(), "compat");
+    EXPECT_EQ(modeVal.toString(), "standard");
 }
