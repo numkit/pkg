@@ -235,7 +235,7 @@ inline void writeManifestWithMetadata(keel::StringRef srcManifest, keel::StringR
                 commitSha,
                 gitUrl,
                 content.substr(firstBrace + 1));
-            (void)keel::fs_write_text(destManifest, patched);
+            keel::discard(keel::fs_write_text(destManifest, patched));
             return;
         }
     }
@@ -250,7 +250,7 @@ inline void writeManifestWithMetadata(keel::StringRef srcManifest, keel::StringR
         "  \"git_url\": \"{}\"\n"
         "}}\n",
         pkgName, libFilename, versionStr, refStr, commitSha, gitUrl);
-    (void)keel::fs_write_text(destManifest, mf);
+    keel::discard(keel::fs_write_text(destManifest, mf));
 }
 
 } // namespace numkit::pkg::detail

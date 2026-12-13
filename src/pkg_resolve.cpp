@@ -164,8 +164,8 @@ PackageManager::PackageManager(keel::StringRef modulesDir)
         cacheDir_ = keel::path_join(prefix, "cache");
     }
 
-    (void)keel::fs_create_dirs(modulesDir_);
-    (void)keel::fs_create_dirs(cacheDir_);
+    keel::discard(keel::fs_create_dirs(modulesDir_));
+    keel::discard(keel::fs_create_dirs(cacheDir_));
 }
 
 keel::String PackageManager::readCoreVersionRef() const
@@ -326,13 +326,13 @@ keel::String PackageManager::locateSharedLibrary(keel::StringRef buildDir, keel:
     keel::String expected2 = keel::format("{}{}", name, ext);
 
     keel::String found;
-    (void)keel::fs_walk_dir(buildDir, [&](const keel::DirEntry &entry) {
+    keel::discard(keel::fs_walk_dir(buildDir, [&](const keel::DirEntry &entry) {
         if (entry.is_file && (entry.name == expected1 || entry.name == expected2)) {
             found = keel::String::from(entry.full_path);
             return false;
         }
         return true;
-    });
+    }));
     return found;
 }
 
@@ -342,7 +342,7 @@ keel::Array<InstalledPackage> PackageManager::scanInstalled(const Engine *engine
     if (!keel::fs_exists(modulesDir_))
         return pkgs;
 
-    (void)keel::fs_read_dir(modulesDir_, [&](const keel::DirEntry &entry) {
+    keel::discard(keel::fs_read_dir(modulesDir_, [&](const keel::DirEntry &entry) {
         if (entry.is_dir) {
             keel::String libPath = locateSharedLibrary(entry.full_path, entry.name);
             if (!libPath.empty()) {
@@ -368,7 +368,7 @@ keel::Array<InstalledPackage> PackageManager::scanInstalled(const Engine *engine
             }
         }
         return true;
-    });
+    }));
     keel::sort(pkgs.begin(), pkgs.end(), [](const InstalledPackage &a, const InstalledPackage &b) {
         return a.name < b.name;
     });

@@ -16,7 +16,7 @@ namespace {
 
 void rt_pkg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
-    (void)nargout;
+    keel::unused(nargout);
     PackageManager pm;
 
     if (args.empty()) {

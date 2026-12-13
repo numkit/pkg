@@ -113,7 +113,7 @@ keel::i32 PackageManager::install(keel::StringRef targetInput, bool verbose, boo
                     keel::print("Cache switch failed, cloning fresh...\n");
                 }
                 if (keel::fs_is_strict_subpath(cacheDir_, sourceDir))
-                    (void)keel::fs_remove_all(sourceDir);
+                    keel::discard(keel::fs_remove_all(sourceDir));
             }
         }
 
@@ -198,7 +198,7 @@ keel::i32 PackageManager::install(keel::StringRef targetInput, bool verbose, boo
 
     // Copy to modules directory.
     keel::String destDir = keel::path_join(modulesDir_, target.name);
-    (void)keel::fs_create_dirs(destDir);
+    keel::discard(keel::fs_create_dirs(destDir));
 
     keel::String libFilename = keel::String::from(keel::path_basename(libPath));
     keel::String destLib = keel::path_join(destDir, libFilename);
