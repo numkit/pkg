@@ -9,6 +9,7 @@
 #include <keel/number.h>
 #include <keel/small_array.h>
 #include <keel/tuple.h>
+#include <keel/array.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/core/plugin_loader.hpp>
 

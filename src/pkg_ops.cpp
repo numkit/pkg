@@ -6,6 +6,7 @@
 
 #include <keel/exception.h>
 #include <keel/small_array.h>
+#include <keel/array.h>
 #include <numkit/core/engine.hpp>
 #include <numkit/core/plugin_loader.hpp>
 
