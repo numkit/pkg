@@ -7,6 +7,7 @@
 #include <keel/algo.h>
 #include <keel/dynlib.h>
 #include <keel/number.h>
+#include <keel/ref.h>
 #include <keel/small_array.h>
 #include <keel/tuple.h>
 #include <keel/array.h>
@@ -115,7 +116,7 @@ const keel::Array<OfficialPackageInfo> &PackageManager::officialCatalog()
     static const keel::Array<OfficialPackageInfo> kCatalog = []() {
         keel::Array<OfficialPackageInfo> cat;
         cat.reserve(7);
-        auto add = [&](const char *name, const char *desc) {
+        auto add = [&](keel::StringRef name, keel::StringRef desc) {
             OfficialPackageInfo info;
             info.name = keel::String::from(name);
             info.description = keel::String::from(desc);

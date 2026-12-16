@@ -59,9 +59,9 @@ void rt_pkg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<V
                 throw Error(keel::format("pkg mode: unknown mode '{}' (expected 'standard' or 'isolated')", m));
             }
         }
-        const char *cur = (coreEngine(ctx).namespaceMode() == NamespaceMode::Isolated)
-                              ? "isolated"
-                              : "standard";
+        keel::StringRef cur = (coreEngine(ctx).namespaceMode() == NamespaceMode::Isolated)
+                                  ? keel::StringRef("isolated")
+                                  : keel::StringRef("standard");
         if (!outs.empty()) {
             outs[0] = Value::fromString(cur, ctx.engine->allocator());
         }
