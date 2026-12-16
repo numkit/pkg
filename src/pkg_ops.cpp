@@ -7,8 +7,8 @@
 #include <keel/exception.h>
 #include <keel/small_array.h>
 #include <keel/array.h>
-#include <numkit/core/engine.hpp>
-#include <numkit/core/plugin_loader.hpp>
+#include <numkit/engine/engine.hpp>
+#include <numkit/engine/plugin_loader.hpp>
 
 namespace numkit::pkg {
 

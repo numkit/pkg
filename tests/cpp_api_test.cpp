@@ -8,7 +8,7 @@
 #include <keel/format.h>
 #include <keel/fs.h>
 #include <keel/string.h>
-#include <numkit/core/engine.hpp>
+#include <numkit/engine/engine.hpp>
 #include <numkit/pkg.hpp>
 #include <numkit/sys/process.hpp>
 
