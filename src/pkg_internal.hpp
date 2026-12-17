@@ -14,6 +14,7 @@
 #include <keel/utf8.h>
 #include <numkit/pkg.hpp>
 #include <numkit/sys/env.hpp>
+#include <numkit/sys/plugin.hpp>
 #include <numkit/sys/process.hpp>
 #include <numkit/sys/toolchain.hpp>
 
@@ -251,11 +252,13 @@ inline void writeManifestWithMetadata(keel::StringRef srcManifest, keel::StringR
         if (firstBrace != keel::kInvalidIndex) {
             keel::String patched = keel::format(
                 "{}{{\n"
+                "  \"abi_version\": {},\n"
                 "  \"resolved_version\": \"{}\",\n"
                 "  \"ref\": \"{}\",\n"
                 "  \"commit\": \"{}\",\n"
                 "  \"git_url\": \"{}\",{}",
                 content.substr(0, firstBrace),
+                keel::u32{NUMKIT_PLUGIN_ABI_VERSION},
                 versionStr,
                 refStr,
                 commitSha,
@@ -270,12 +273,13 @@ inline void writeManifestWithMetadata(keel::StringRef srcManifest, keel::StringR
         "{{\n"
         "  \"name\": \"{}\",\n"
         "  \"library\": \"{}\",\n"
+        "  \"abi_version\": {},\n"
         "  \"resolved_version\": \"{}\",\n"
         "  \"ref\": \"{}\",\n"
         "  \"commit\": \"{}\",\n"
         "  \"git_url\": \"{}\"\n"
         "}}\n",
-        pkgName, libFilename, versionStr, refStr, commitSha, gitUrl);
+        pkgName, libFilename, keel::u32{NUMKIT_PLUGIN_ABI_VERSION}, versionStr, refStr, commitSha, gitUrl);
     keel::discard(keel::fs_write_text(destManifest, mf));
 }
 
