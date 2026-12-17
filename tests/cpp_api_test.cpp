@@ -105,3 +105,36 @@ TEST(PackageManagerTest, InstallRegistersPkgBuiltin)
     EXPECT_TRUE(modeVal.isText());
     EXPECT_EQ(modeVal.toString(), "standard");
 }
+
+TEST(PackageManagerTest, OfficialCatalogIncludesAllEightToolboxes)
+{
+    const auto &cat = PackageManager::officialCatalog();
+    EXPECT_EQ(cat.size(), 8u);
+    EXPECT_TRUE(PackageManager::isOfficialPackageName("signal"));
+    EXPECT_TRUE(PackageManager::isOfficialPackageName("wavelet"));
+    EXPECT_TRUE(PackageManager::isOfficialPackageName("stats"));
+    EXPECT_TRUE(PackageManager::isOfficialPackageName("control"));
+    EXPECT_TRUE(PackageManager::isOfficialPackageName("audio"));
+    EXPECT_TRUE(PackageManager::isOfficialPackageName("comm"));
+    EXPECT_TRUE(PackageManager::isOfficialPackageName("image"));
+    EXPECT_TRUE(PackageManager::isOfficialPackageName("cas"));
+}
+
+TEST(PackageManagerTest, ResolveLocalDirectoryReadsManifestName)
+{
+    auto tmpBase = keel::fs_temp_dir();
+    ASSERT_TRUE(tmpBase.is_ok());
+    keel::String customDir = keel::path_join(tmpBase.value(), "numkit_arbitrary_plugin_folder_123");
+    (void)keel::fs_remove_all(customDir);
+    ASSERT_TRUE(keel::fs_create_dirs(customDir).is_ok());
+    ASSERT_TRUE(keel::fs_write_text(
+        keel::path_join(customDir, "manifest.json"),
+        "{\n  \"name\": \"numkit-audio\",\n  \"version\": \"1.0.0\"\n}\n").is_ok());
+
+    auto t = PackageManager::resolveTarget(customDir.as_ref());
+    (void)keel::fs_remove_all(customDir);
+
+    EXPECT_TRUE(t.isLocal);
+    EXPECT_EQ(t.name, "audio");
+    EXPECT_TRUE(t.isOfficial);
+}

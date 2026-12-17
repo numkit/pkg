@@ -65,10 +65,25 @@ inline keel::String getUserHomeDir()
     return (home.is_ok() && !home->empty()) ? keel::move(*home) : keel::String::from(".");
 }
 
+inline bool hasInstalledSdkConfig(keel::StringRef prefix)
+{
+    if (prefix.empty()) return false;
+    return keel::fs_exists(keel::path_join(keel::path_join(prefix, "lib", "cmake", "numkitSdk"),
+                                           "numkitSdkConfig.cmake"))
+        || keel::fs_exists(keel::path_join(keel::path_join(prefix, "lib64", "cmake", "numkitSdk"),
+                                           "numkitSdkConfig.cmake"));
+}
+
 inline keel::String getNumkitPrefix()
 {
     keel::String custom = sys::envGet("NUMKIT_PREFIX");
     if (!custom.empty()) return keel::path_normalize(custom);
+    if (auto exeDir = keel::fs_exe_dir(); exeDir.is_ok() && !exeDir->empty()) {
+        keel::String exePrefix = keel::path_normalize(keel::path_join(*exeDir, ".."));
+        if (hasInstalledSdkConfig(exePrefix)) {
+            return exePrefix;
+        }
+    }
     return keel::path_join(getUserHomeDir(), ".numkit");
 }
 
@@ -146,8 +161,19 @@ inline bool isValidPackageName(keel::StringRef name)
 
 inline void appendCmakeToolchainArgs(keel::StringRef buildDir, keel::Array<keel::String> &args)
 {
-    if (keel::fs_exists(keel::path_join(buildDir, "CMakeCache.txt"))) {
+    const keel::String prefix = getNumkitPrefix();
+    const bool hasInstalledSdk = hasInstalledSdkConfig(prefix);
+
+    auto appendCommonFlags = [&]() {
+        if (hasInstalledSdk) {
+            args.push_back(keel::format("-DCMAKE_PREFIX_PATH={}", prefix));
+        }
         args.push_back(keel::String::from("-DNUMKIT_BUILD_TESTS=OFF"));
+        args.push_back(keel::String::from("-DNKCAS_BUILD_TESTS=OFF"));
+    };
+
+    if (keel::fs_exists(keel::path_join(buildDir, "CMakeCache.txt"))) {
+        appendCommonFlags();
         return;
     }
 
@@ -172,12 +198,12 @@ inline void appendCmakeToolchainArgs(keel::StringRef buildDir, keel::Array<keel:
             args.push_back(keel::String::from("-DCMAKE_CXX_COMPILER_ARG1=c++"));
             args.push_back(keel::format("-DCMAKE_C_COMPILER={}", zig.path));
             args.push_back(keel::String::from("-DCMAKE_C_COMPILER_ARG1=cc"));
-            args.push_back(keel::String::from("-DNUMKIT_BUILD_TESTS=OFF"));
+            appendCommonFlags();
             return;
         }
     }
 
-    args.push_back(keel::String::from("-DNUMKIT_BUILD_TESTS=OFF"));
+    appendCommonFlags();
 }
 
 inline sys::ProcessResult runArgv(keel::ArrayRef<keel::StringRef> argv)

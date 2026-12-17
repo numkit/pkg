@@ -115,7 +115,7 @@ const keel::Array<OfficialPackageInfo> &PackageManager::officialCatalog()
 {
     static const keel::Array<OfficialPackageInfo> kCatalog = []() {
         keel::Array<OfficialPackageInfo> cat;
-        cat.reserve(7);
+        cat.reserve(8);
         auto add = [&](keel::StringRef name, keel::StringRef desc) {
             OfficialPackageInfo info;
             info.name = keel::String::from(name);
@@ -129,6 +129,7 @@ const keel::Array<OfficialPackageInfo> &PackageManager::officialCatalog()
         add("audio",   "Audio Toolbox (Mel/Bark/ERB scales, MFCC, pitch & spectral descriptors, I/O)");
         add("comm",    "Communications Toolbox (QAM/PSK/OFDM, AWGN/fading channels, error coding)");
         add("image",   "Image Processing Toolbox (morphology, filtering, Canny/Hough, color spaces)");
+        add("cas",     "Symbolic Math Toolbox (exact symbolic algebra, calculus, ODE/PDE & transforms)");
         return cat;
     }();
     return kCatalog;
@@ -151,6 +152,9 @@ PackageManager::PackageManager(keel::StringRef modulesDir)
         keel::String custom = sys::envGet("NUMKIT_MODULES_PATH");
         if (!custom.empty()) {
             modulesDir_ = keel::move(custom);
+        } else if (!sys::envGet("NUMKIT_PREFIX").empty()
+                   || detail::hasInstalledSdkConfig(prefix)) {
+            modulesDir_ = keel::path_join(prefix, "modules");
         } else if (keel::fs_is_dir("modules")) {
             auto absMods = keel::fs_absolute("modules");
             modulesDir_ = absMods.is_ok() ? keel::move(absMods.value()) : keel::String::from("modules");
@@ -159,12 +163,7 @@ PackageManager::PackageManager(keel::StringRef modulesDir)
         }
     }
 
-    keel::String sharedSrc = keel::path_join(prefix, "src");
-    if (keel::fs_exists(keel::path_join(sharedSrc, "value", "CMakeLists.txt"))) {
-        cacheDir_ = keel::move(sharedSrc);
-    } else {
-        cacheDir_ = keel::path_join(prefix, "cache");
-    }
+    cacheDir_ = keel::path_join(prefix, "cache");
 
     keel::discard(keel::fs_create_dirs(modulesDir_));
     keel::discard(keel::fs_create_dirs(cacheDir_));
@@ -214,11 +213,27 @@ PackageTarget PackageManager::resolveTarget(keel::StringRef input)
         target.isLocal = true;
         auto absRes = keel::fs_absolute(baseTarget);
         keel::String p = absRes.is_ok() ? keel::move(absRes.value()) : keel::path_normalize(baseTarget);
-        keel::StringRef base = keel::path_basename(p);
-        if (base.starts_with("numkit-")) {
-            base = base.substr(7);
+        keel::String resolvedName;
+        keel::String localManifest = keel::path_join(p, "manifest.json");
+        if (auto mfRes = keel::fs_read_text(localManifest); mfRes.is_ok()) {
+            keel::String mfName = extractJsonStringField(mfRes.value().as_ref(), "name");
+            keel::StringRef cleanMf = detail::trimRef(mfName.as_ref());
+            if (cleanMf.starts_with("numkit-")) {
+                cleanMf = cleanMf.substr(7);
+            }
+            if (detail::isValidPackageName(cleanMf)) {
+                resolvedName = keel::String::from(cleanMf);
+            }
         }
-        target.name = keel::String::from(base);
+        if (resolvedName.empty()) {
+            keel::StringRef base = keel::path_basename(p);
+            if (base.starts_with("numkit-")) {
+                base = base.substr(7);
+            }
+            resolvedName = keel::String::from(base);
+        }
+        target.name = keel::move(resolvedName);
+        target.isOfficial = isOfficialPackageName(target.name);
         target.localPath = keel::move(p);
         return target;
     }
