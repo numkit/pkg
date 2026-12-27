@@ -101,9 +101,14 @@ TEST(PackageManagerTest, InstallRegistersPkgBuiltin)
     numkit::pkg::install(engine);
     EXPECT_TRUE(engine.hasFunction("pkg"));
 
-    numkit::Value modeVal = engine.eval("pkg('mode');");
-    EXPECT_TRUE(modeVal.isText());
-    EXPECT_EQ(modeVal.toString(), "standard");
+    const numkit::ExternalFunc *fn = engine.findExternal("pkg", &engine.workspaceEnv());
+    ASSERT_NE(fn, nullptr);
+    const numkit::Value args[1] = {numkit::Value::fromString("mode", engine.allocator())};
+    numkit::Value outs[1];
+    numkit::CallContext ctx{&engine, &engine.workspaceEnv()};
+    (*fn)(keel::ArrayRef<numkit::Value>(args, 1u), 1u, keel::MutArrayRef<numkit::Value>(outs, 1u), ctx);
+    EXPECT_TRUE(outs[0].isText());
+    EXPECT_EQ(outs[0].toString(), "standard");
 }
 
 TEST(PackageManagerTest, OfficialCatalogIncludesAllEightToolboxes)
