@@ -1,6 +1,5 @@
-// src/module.cpp
-//
-// Runtime binding for the `pkg` builtin function.
+// SPDX-License-Identifier: 0BSD
+// src/module.cpp — Runtime binding for `pkg` builtin and lazy `help` / autoload registration.
 
 #include <keel/array.h>
 #include <keel/core.h>
@@ -14,123 +13,169 @@
 namespace numkit::pkg {
 namespace {
 
+void emitTextOrAssign(Engine &eng, keel::StringRef text, keel::usize nargout, keel::MutArrayRef<Value> outs)
+{
+    if (nargout > 0u && !outs.empty()) {
+        outs[0u] = Value::fromString(text, eng.allocator());
+    } else if (!text.empty()) {
+        eng.outputText(text);
+    }
+}
+
 void rt_pkg(keel::ArrayRef<Value> args, keel::usize nargout, keel::MutArrayRef<Value> outs, CallContext &ctx)
 {
-    keel::unused(nargout);
+    Engine &eng = coreEngine(ctx);
     PackageManager pm;
 
     if (args.empty()) {
-        pm.list();
+        keel::String buf;
+        pm.list(buf);
+        emitTextOrAssign(eng, buf.as_ref(), nargout, outs);
         return;
     }
 
-    if (!args[0].isText()) {
-        throw Error("pkg: action must be a string (e.g. 'install', 'list', 'load', 'remove', 'mode')");
+    if (!args[0u].isText()) {
+        throw Error("pkg: action must be a string (e.g. 'install', 'load', 'pack', 'list', 'avail', 'remove', 'mode')");
     }
 
-    keel::String action = args[0].toString();
+    const keel::String action = args[0u].toString();
     if (action == "list" || action == "status") {
-        pm.list();
+        bool includeAll = false;
+        for (keel::usize i = 1u; i < args.size(); ++i) {
+            if (args[i].isText()) {
+                const keel::String flag = args[i].toString();
+                if (flag == "--all" || flag == "-a") includeAll = true;
+            }
+        }
+        keel::String buf;
+        pm.list(buf, includeAll);
+        emitTextOrAssign(eng, buf.as_ref(), nargout, outs);
     } else if (action == "avail" || action == "available" || action == "catalog" || action == "search") {
-        pm.avail(coreEnginePtr(ctx));
+        keel::String buf;
+        pm.avail(buf, &eng);
+        emitTextOrAssign(eng, buf.as_ref(), nargout, outs);
+    } else if (action == "pack") {
+        const keel::String srcDir = (args.size() >= 2u && args[1u].isText())
+            ? args[1u].toString()
+            : keel::String::from(".");
+        keel::String outPath;
+        keel::String platOverride;
+        for (keel::usize i = 2u; i < args.size(); ++i) {
+            if (!args[i].isText()) continue;
+            const keel::String tok = args[i].toString();
+            if ((tok == "-o" || tok == "--output") && i + 1u < args.size() && args[i + 1u].isText()) {
+                outPath = args[++i].toString();
+            } else if (tok == "--platform" && i + 1u < args.size() && args[i + 1u].isText()) {
+                platOverride = args[++i].toString();
+            } else if (outPath.empty()) {
+                outPath = tok.clone();
+            }
+        }
+        auto packed = pm.pack(srcDir.as_ref(), outPath.as_ref(), platOverride.as_ref());
+        if (packed.is_err()) {
+            throw Error(keel::format("pkg pack failed for '{}': {}", srcDir, keel::error_message(packed.error())));
+        }
+        const keel::String msg = keel::format("Packed archive: {}\n", packed.value());
+        emitTextOrAssign(eng, nargout > 0u ? packed.value().as_ref() : msg.as_ref(), nargout, outs);
     } else if (action == "update" || action == "upgrade") {
         keel::Array<keel::String> names;
-        for (keel::usize i = 1; i < args.size(); ++i) {
+        for (keel::usize i = 1u; i < args.size(); ++i) {
             if (args[i].isText()) {
                 keel::String s = args[i].toString();
                 if (s != "--all" && s != "-a") names.push_back(keel::move(s));
             }
         }
-        keel::i32 rc = pm.update(names.as_ref());
-        if (rc != 0) {
+        if (pm.update(names.as_ref()) != 0) {
             throw Error("pkg update failed");
         }
     } else if (action == "mode") {
-        if (args.size() >= 2) {
-            if (!args[1].isText()) {
+        if (args.size() >= 2u) {
+            if (!args[1u].isText()) {
                 throw Error("pkg mode: argument must be 'standard' or 'isolated'");
             }
-            keel::String m = args[1].toString();
+            const keel::String m = args[1u].toString();
             if (m == "isolated" || m == "strict") {
-                coreEngine(ctx).setNamespaceMode(NamespaceMode::Isolated);
+                eng.setNamespaceMode(NamespaceMode::Isolated);
             } else if (m == "standard" || m == "global") {
-                coreEngine(ctx).setNamespaceMode(NamespaceMode::Standard);
+                eng.setNamespaceMode(NamespaceMode::Standard);
             } else {
                 throw Error(keel::format("pkg mode: unknown mode '{}' (expected 'standard' or 'isolated')", m));
             }
         }
-        keel::StringRef cur = (coreEngine(ctx).namespaceMode() == NamespaceMode::Isolated)
-                                  ? keel::StringRef("isolated")
-                                  : keel::StringRef("standard");
+        const keel::StringRef cur = (eng.namespaceMode() == NamespaceMode::Isolated)
+            ? keel::StringRef("isolated")
+            : keel::StringRef("standard");
         if (!outs.empty()) {
-            outs[0] = Value::fromString(cur, ctx.engine->allocator());
+            outs[0u] = Value::fromString(cur, eng.allocator());
         }
     } else if (action == "install") {
-        if (args.size() < 2 || !args[1].isText()) {
-            throw Error("pkg install: requires a package name argument (e.g. pkg install signal)");
+        if (args.size() < 2u || !args[1u].isText()) {
+            throw Error("pkg install: requires a package name, .nkpkg file, or URL");
         }
         bool installAll = false;
+        bool forceHead = false;
+        bool forceSource = false;
         keel::Array<keel::String> targets;
-        for (keel::usize i = 1; i < args.size(); ++i) {
+        for (keel::usize i = 1u; i < args.size(); ++i) {
             if (!args[i].isText()) continue;
             keel::String s = args[i].toString();
             if (s == "--all" || s == "-a") installAll = true;
+            else if (s == "--head") forceHead = true;
+            else if (s == "--from-source") forceSource = true;
             else targets.push_back(keel::move(s));
         }
-        keel::i32 rc = pm.installMany(targets.as_ref(), installAll);
-        if (rc != 0) {
+        if (pm.installMany(targets.as_ref(), installAll, /*verbose=*/true, forceHead, forceSource) != 0) {
             throw Error("pkg install failed");
         }
+        eng.outputText("Package installation complete.\n");
     } else if (action == "load") {
-        if (args.size() < 2 || !args[1].isText()) {
+        if (args.size() < 2u || !args[1u].isText()) {
             throw Error("pkg load: requires a package name argument (e.g. pkg load signal)");
         }
-        keel::String name = args[1].toString();
+        const keel::String name = args[1u].toString();
         keel::String targetNs;
-        if (args.size() == 3) {
-            if (!args[2].isText()) {
+        if (args.size() == 3u) {
+            if (!args[2u].isText()) {
                 throw Error("pkg load: target namespace must be a string");
             }
-            targetNs = args[2].toString();
-        } else if (args.size() == 4) {
-            if (!args[2].isText() || args[2].toString() != "as"
-                || !args[3].isText()) {
+            targetNs = args[2u].toString();
+        } else if (args.size() == 4u) {
+            if (!args[2u].isText() || args[2u].toString() != "as" || !args[3u].isText()) {
                 throw Error("pkg load: expected 'pkg load <pkg> as <namespace>'");
             }
-            targetNs = args[3].toString();
-        } else if (args.size() > 4) {
+            targetNs = args[3u].toString();
+        } else if (args.size() > 4u) {
             throw Error("pkg load: too many arguments");
         }
-        keel::i32 rc = pm.load(name.as_ref(), coreEngine(ctx), targetNs.as_ref());
-        if (rc != 0) {
+        if (pm.load(name.as_ref(), eng, targetNs.as_ref()) != 0) {
             throw Error(keel::format("pkg load failed for '{}'", name));
         }
+        eng.outputText(keel::format("Package '{}' loaded.\n", name));
     } else if (action == "remove" || action == "uninstall") {
-        if (args.size() < 2 || !args[1].isText()) {
+        if (args.size() < 2u || !args[1u].isText()) {
             throw Error("pkg remove: requires a package name argument");
         }
-        keel::String name = args[1].toString();
-        keel::i32 rc = pm.remove(name.as_ref());
-        if (rc != 0) {
+        const keel::String name = args[1u].toString();
+        if (pm.remove(name.as_ref(), &eng) != 0) {
             throw Error(keel::format("pkg remove failed for '{}'", name));
         }
+        eng.outputText(keel::format("Package '{}' removed.\n", name));
     } else if (action == "build") {
-        keel::String dir = (args.size() >= 2 && args[1].isText())
-                               ? args[1].toString()
-                               : keel::String::from(".");
-        keel::i32 rc = pm.build(dir.as_ref());
-        if (rc != 0) {
+        const keel::String dir = (args.size() >= 2u && args[1u].isText())
+            ? args[1u].toString()
+            : keel::String::from(".");
+        if (pm.build(dir.as_ref()) != 0) {
             throw Error(keel::format("pkg build failed for directory '{}'", dir));
         }
     } else {
         throw Error(keel::format(
-            "pkg: unknown action '{}'. Supported: 'install', 'list', 'load', 'remove', 'build', 'mode'",
+            "pkg: unknown action '{}'. Supported: 'install', 'load', 'pack', 'list', 'avail', 'remove', 'update', 'build', 'mode'",
             action));
     }
 }
 
 static constexpr HelpItem kPkgHelp[] = {
-    {"pkg", "pkg(action, [args...])", "Manage, build, install, and load extension toolboxes"},
+    {"pkg", "pkg(action, [args...])", "Manage, pack (.nkpkg), install, and load NumKit packages"},
 };
 
 } // namespace
@@ -138,8 +183,14 @@ static constexpr HelpItem kPkgHelp[] = {
 void install(Engine &engine)
 {
     engine.registerFunction("pkg", &rt_pkg);
-    engine.registerHelpTopic("pkg", "Package manager for extension modules.",
+    engine.registerHelpTopic("pkg", "Package manager for .nkpkg archives and extension modules.",
                              false, keel::ArrayRef<HelpItem>(kPkgHelp));
+    engine.setLazyHelpResolver([](Engine &eng, keel::StringRef query) -> bool {
+        PackageManager pm;
+        return pm.resolveLazyHelp(eng, query);
+    });
+    PackageManager pm;
+    pm.restoreAutoloadPackages(engine);
 }
 
 } // namespace numkit::pkg

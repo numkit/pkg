@@ -1,39 +1,59 @@
 cmake_minimum_required(VERSION 3.20)
-project(numkit_pkg VERSION 0.1.0 LANGUAGES CXX)
+project(numkit_pkg VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+if(NOT EMSCRIPTEN)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    if(UNIX)
+        set(KEEL_HTTP_USE_KEEL_NET ON CACHE BOOL "" FORCE)
+    endif()
+endif()
 
 option(NUMKIT_BUILD_TESTS "Build GoogleTest suite" ON)
 option(NUMKIT_PKG_BUILD_TESTS "Build numkit_pkg C++ unit tests" ON)
 
 include(FetchContent)
 
-if(NOT TARGET keel::keel)
-    if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_KEEL)
-        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../../keelcpp/keel/CMakeLists.txt")
-            set(FETCHCONTENT_SOURCE_DIR_KEEL
-                "${CMAKE_CURRENT_SOURCE_DIR}/../../../../keelcpp/keel" CACHE PATH "")
-        elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../keelcpp/keel/CMakeLists.txt")
-            set(FETCHCONTENT_SOURCE_DIR_KEEL
-                "${CMAKE_CURRENT_SOURCE_DIR}/../../../keelcpp/keel" CACHE PATH "")
-        elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../keelcpp/keel/CMakeLists.txt")
-            set(FETCHCONTENT_SOURCE_DIR_KEEL
-                "${CMAKE_CURRENT_SOURCE_DIR}/../../keelcpp/keel" CACHE PATH "")
-        endif()
+function(_numkit_pkg_ensure_keel_dep _var_prefix _target _dir_name _git_url _git_tag)
+    if(TARGET "${_target}")
+        return()
     endif()
-    set(KEEL_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    find_package(keel QUIET CONFIG)
-    if(NOT TARGET keel::keel)
-        FetchContent_Declare(
-            keel
-            GIT_REPOSITORY https://github.com/keelcpp/keel.git
-            GIT_TAG 8002681e58e27238c0ae57b42407def7829ad204
+    string(TOLOWER "${_var_prefix}" _pkg_lower)
+    find_package(${_pkg_lower} QUIET CONFIG)
+    if(TARGET "keel::${_pkg_lower}" AND NOT TARGET "${_target}")
+        add_library("${_target}" ALIAS "keel::${_pkg_lower}")
+    endif()
+    if(TARGET "${_target}")
+        return()
+    endif()
+    if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_${_var_prefix})
+        foreach(_cand
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../../keelcpp/${_dir_name}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../keelcpp/${_dir_name}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../keelcpp/${_dir_name}"
         )
-        FetchContent_MakeAvailable(keel)
+            if(EXISTS "${_cand}/CMakeLists.txt")
+                set(FETCHCONTENT_SOURCE_DIR_${_var_prefix} "${_cand}" CACHE PATH "" FORCE)
+                break()
+            endif()
+        endforeach()
     endif()
-endif()
+    set(${_var_prefix}_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(KEEL_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        ${_pkg_lower}
+        GIT_REPOSITORY "${_git_url}"
+        GIT_TAG "${_git_tag}"
+    )
+    FetchContent_MakeAvailable(${_pkg_lower})
+endfunction()
+
+_numkit_pkg_ensure_keel_dep(KEEL "keel::keel" "keel" "https://github.com/keelcpp/keel.git" "19b733d1cd3353813be18d1e2e939bca2d0250e6")
+_numkit_pkg_ensure_keel_dep(KEEL_COMPRESS "keel::compress" "compress" "https://github.com/keelcpp/compress.git" "619ccd21306d6fb985cdc589a97aceb82b5df918")
+_numkit_pkg_ensure_keel_dep(KEEL_CRYPTO "keel::crypto" "crypto" "https://github.com/keelcpp/crypto.git" "main")
+_numkit_pkg_ensure_keel_dep(KEEL_JSON "keel::json" "json" "https://github.com/keelcpp/json.git" "main")
+_numkit_pkg_ensure_keel_dep(KEEL_HTTP "keel::http" "http" "https://github.com/keelcpp/http.git" "main")
 
 if(NOT TARGET numkit_engine)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../engine/CMakeLists.txt")
@@ -51,8 +71,14 @@ if(NOT TARGET numkit_engine)
 endif()
 
 add_library(numkit_pkg STATIC
+    src/archive_codec.cpp
+    src/artifact_fetcher.cpp
+    src/pkg_manifest.cpp
+    src/pkg_pack_ops.cpp
+    src/pkg_archive_ops.cpp
+    src/pkg_catalog_ops.cpp
+    src/pkg_source_ops.cpp
     src/pkg_resolve.cpp
-    src/pkg_ops.cpp
     src/module.cpp
 )
 add_library(numkit::pkg ALIAS numkit_pkg)
@@ -72,12 +98,18 @@ target_link_libraries(numkit_pkg
         numkit_engine
     PRIVATE
         keel::keel
+        keel::compress
+        keel::crypto
+        keel::json
+        keel::http
 )
 
 if(MSVC)
     target_compile_options(numkit_pkg PRIVATE /W4 /MP /bigobj)
-else()
+elseif(NOT EMSCRIPTEN)
     target_compile_options(numkit_pkg PRIVATE -Wall -Wextra -fPIC)
+else()
+    target_compile_options(numkit_pkg PRIVATE -Wall -Wextra)
 endif()
 
 if(COMMAND keel_enforce_guidelines)
@@ -116,7 +148,18 @@ if(NUMKIT_PKG_BUILD_TESTS AND NUMKIT_BUILD_TESTS)
     endif()
 
     add_executable(numkit_pkg_test tests/cpp_api_test.cpp)
-    target_link_libraries(numkit_pkg_test PRIVATE numkit_pkg keel::keel GTest::gtest_main)
+    target_link_libraries(numkit_pkg_test PRIVATE
+        numkit_pkg
+        keel::keel
+        keel::compress
+        keel::crypto
+        keel::json
+        GTest::gtest_main
+    )
+    if(TARGET numkit_m_lang)
+        target_link_libraries(numkit_pkg_test PRIVATE numkit_m_lang)
+        target_compile_definitions(numkit_pkg_test PRIVATE NUMKIT_PKG_TEST_HAS_M_LANG=1)
+    endif()
     if(MSVC)
         target_compile_options(numkit_pkg_test PRIVATE /W4 /MP /bigobj)
     else()

@@ -1,16 +1,14 @@
-// src/pkg_resolve.cpp
-//
-// Package catalog, target parsing, remote Git ref resolution, and installed-package discovery.
+// SPDX-License-Identifier: 0BSD
+// src/pkg_resolve.cpp — Target parsing, platform detection, installed discovery, `list`, and `avail`.
 
 #include "pkg_internal.hpp"
+#include "artifact_fetcher.hpp"
 
 #include <keel/algo.h>
 #include <keel/dynlib.h>
 #include <keel/number.h>
-#include <keel/ref.h>
 #include <keel/small_array.h>
 #include <keel/tuple.h>
-#include <keel/array.h>
 #include <numkit/engine/engine.hpp>
 #include <numkit/engine/plugin_loader.hpp>
 
@@ -22,100 +20,95 @@ struct SemVerTag {
     keel::i32 major = 0;
     keel::i32 minor = 0;
     keel::i32 patch = 0;
-    keel::String raw;  // e.g. "v1.0.0"
+    keel::String raw;
 
-    bool operator<(const SemVerTag &o) const
+    bool operator<(const SemVerTag &o) const noexcept
     {
         return keel::tie(major, minor, patch) < keel::tie(o.major, o.minor, o.patch);
     }
 };
 
-bool parseSemVerTag(keel::StringRef tag, SemVerTag &out)
+[[maybe_unused]] bool parseSemVerTag(keel::StringRef tag, SemVerTag &out)
 {
-    if (tag.size() < 2 || (tag[0] != 'v' && tag[0] != 'V'))
+    if (tag.size() < 2u || (tag[0u] != 'v' && tag[0u] != 'V')) {
         return false;
-    // Reject pre-release tags (-alpha, -beta, -rc, etc.) for default stable selection.
-    if (tag.contains('-') || tag.contains('+'))
+    }
+    if (tag.contains('-') || tag.contains('+')) {
         return false;
-
-    keel::StringRef rem = tag.substr(1);
+    }
+    keel::StringRef rem = tag.substr(1u);
     keel::SmallArray<keel::i32, 4> nums;
-    while (true) {
-        keel::usize dot = rem.find('.');
-        keel::StringRef part = (dot == keel::kInvalidIndex) ? rem : rem.substr(0, dot);
+    for (;;) {
+        const keel::usize dot = rem.find('.');
+        const keel::StringRef part = (dot == keel::kInvalidIndex) ? rem : rem.substr(0u, dot);
         if (part.empty()) return false;
-        for (char c : part) {
-            if (!keel::is_ascii_digit(c))
-                return false;
+        for (keel::usize i = 0u; i < part.size(); ++i) {
+            if (!keel::is_ascii_digit(keel::as<keel::u8>(part[i]))) return false;
         }
         auto parsed = keel::parse_i64(part);
-        if (!parsed.is_ok())
-            return false;
+        if (!parsed.is_ok()) return false;
         nums.push_back(keel::as<keel::i32>(*parsed));
-        if (dot == keel::kInvalidIndex)
-            break;
-        rem = rem.substr(dot + 1);
-        if (nums.size() > 3)
-            return false;
+        if (dot == keel::kInvalidIndex) break;
+        rem = rem.substr(dot + 1u);
+        if (nums.size() > 3u) return false;
     }
-    if (nums.size() < 2 || nums.size() > 3)
-        return false;
-    out.major = nums[0];
-    out.minor = nums[1];
-    out.patch = (nums.size() == 3) ? nums[2] : 0;
-    out.raw   = keel::String::from(tag);
+    if (nums.size() < 2u || nums.size() > 3u) return false;
+    out.major = nums[0u];
+    out.minor = nums[1u];
+    out.patch = (nums.size() == 3u) ? nums[2u] : 0;
+    out.raw = keel::String::from(tag);
     return true;
 }
 
-keel::Array<SemVerTag> fetchRemoteSemVerTags(keel::StringRef gitPath, keel::StringRef gitUrl)
+keel::String stripArchiveFilenameToName(keel::StringRef filename)
 {
-    keel::Array<SemVerTag> tags;
-    if (gitUrl.empty() || gitUrl[0] == '-' || detail::hasControlChars(gitUrl) || detail::hasControlChars(gitPath))
-        return tags;
-    const keel::StringRef argv[] = {gitPath, "ls-remote", "--tags", "--refs", "--", gitUrl};
-    auto res = detail::runArgv(argv);
-    if (!res.ok()) return tags;
-
-    const keel::StringRef prefix = "refs/tags/";
-    keel::StringRef rem = res.output.as_ref();
-    while (!rem.empty()) {
-        keel::usize nl = rem.find('\n');
-        keel::StringRef line = (nl == keel::kInvalidIndex) ? rem : rem.substr(0, nl);
-        rem = (nl == keel::kInvalidIndex) ? keel::StringRef{} : rem.substr(nl + 1);
-        keel::usize pos = line.find(prefix);
-        if (pos == keel::kInvalidIndex) continue;
-        keel::StringRef tag = detail::trimRef(line.substr(pos + prefix.size()));
-        SemVerTag sv;
-        if (parseSemVerTag(tag, sv)) {
-            tags.push_back(keel::move(sv));
-        }
+    keel::StringRef stem = keel::path_stem(filename);
+    if (stem.starts_with("numkit-") && stem.size() > 7u) {
+        stem = stem.substr(7u);
     }
-    keel::sort(tags.begin(), tags.end());
-    return tags;
+    const keel::usize dash = stem.find('-');
+    if (dash != keel::kInvalidIndex && dash > 0u) {
+        return keel::String::from(stem.substr(0u, dash));
+    }
+    return keel::String::from(stem);
 }
 
-// Lightweight JSON string field extractor for top-level string keys in manifest.json.
-keel::String extractJsonStringField(keel::StringRef json, keel::StringRef key)
+bool engineHasPathDir(const Engine *engine, keel::StringRef dir)
 {
-    keel::String pattern = keel::format("\"{}\"", key);
-    keel::usize kpos = json.find(pattern);
-    if (kpos == keel::kInvalidIndex) return {};
-    keel::usize colon = json.find(':', kpos + pattern.size());
-    if (colon == keel::kInvalidIndex) return {};
-    keel::usize q1 = json.find('"', colon + 1);
-    if (q1 == keel::kInvalidIndex) return {};
-    keel::usize q2 = json.find('"', q1 + 1);
-    if (q2 == keel::kInvalidIndex) return {};
-    return keel::String::from(json.substr(q1 + 1, q2 - q1 - 1));
+    if (engine == nullptr || dir.empty()) return false;
+    const keel::String norm = keel::path_normalize(dir);
+    const auto &paths = engine->path();
+    for (keel::usize i = 0u; i < paths.size(); ++i) {
+        if (keel::path_normalize(paths[i].as_ref()) == norm) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
+
+keel::StringRef PackageManager::currentPlatformTag() noexcept
+{
+    return detail::hostPlatformTag();
+}
+
+bool PackageManager::isCompatiblePlatform(keel::StringRef pkgPlatform,
+                                          keel::StringRef hostPlatform) noexcept
+{
+    return pkgPlatform == "any" || pkgPlatform == hostPlatform;
+}
+
+keel::u64 PackageManager::mutationGeneration() noexcept
+{
+    return detail::currentPkgMutationGeneration();
+}
 
 const keel::Array<OfficialPackageInfo> &PackageManager::officialCatalog()
 {
     static const keel::Array<OfficialPackageInfo> kCatalog = []() {
         keel::Array<OfficialPackageInfo> cat;
-        cat.reserve(8);
+        cat.reserve(8u);
         auto add = [&](keel::StringRef name, keel::StringRef desc) {
             OfficialPackageInfo info;
             info.name = keel::String::from(name);
@@ -137,24 +130,29 @@ const keel::Array<OfficialPackageInfo> &PackageManager::officialCatalog()
 
 bool PackageManager::isOfficialPackageName(keel::StringRef name)
 {
-    for (const auto &item : officialCatalog()) {
-        if (item.name == name) return true;
+    for (keel::usize i = 0u; i < officialCatalog().size(); ++i) {
+        if (officialCatalog()[i].name == name) return true;
     }
     return false;
 }
 
 PackageManager::PackageManager(keel::StringRef modulesDir)
 {
-    keel::String prefix = detail::getNumkitPrefix();
+    const keel::String prefix = detail::getNumkitPrefix();
     if (!modulesDir.empty()) {
-        modulesDir_ = keel::String::from(modulesDir);
+        modulesDir_ = keel::path_normalize(modulesDir);
+    } else if constexpr (detail::hostIsWebAssembly()) {
+        modulesDir_ = keel::String::from("/packages");
     } else {
         keel::String custom = sys::envGet("NUMKIT_MODULES_PATH");
         if (!custom.empty()) {
-            modulesDir_ = keel::move(custom);
-        } else if (!sys::envGet("NUMKIT_PREFIX").empty()
-                   || detail::hasInstalledSdkConfig(prefix)) {
+            modulesDir_ = keel::path_normalize(custom);
+        } else if (!sys::envGet("NUMKIT_PREFIX").empty() || detail::hasInstalledSdkConfig(prefix)) {
             modulesDir_ = keel::path_join(prefix, "modules");
+        } else if (auto exeDir = keel::fs_exe_dir();
+                   exeDir.is_ok() && !exeDir->empty() &&
+                   keel::fs_is_dir(keel::path_join(*exeDir, "modules"))) {
+            modulesDir_ = keel::path_normalize(keel::path_join(*exeDir, "modules"));
         } else if (keel::fs_is_dir("modules")) {
             auto absMods = keel::fs_absolute("modules");
             modulesDir_ = absMods.is_ok() ? keel::move(absMods.value()) : keel::String::from("modules");
@@ -163,20 +161,31 @@ PackageManager::PackageManager(keel::StringRef modulesDir)
         }
     }
 
-    cacheDir_ = keel::path_join(prefix, "cache");
+    if constexpr (detail::hostIsWebAssembly()) {
+        cacheDir_ = keel::String::from("/tmp/numkit_pkg_cache");
+    } else {
+        cacheDir_ = keel::path_join(prefix, "cache");
+    }
+
+    registryUrl_ = detail::discoverDefaultRegistryLocation(prefix.as_ref());
 
     keel::discard(keel::fs_create_dirs(modulesDir_));
     keel::discard(keel::fs_create_dirs(cacheDir_));
 }
 
+void PackageManager::setRegistryUrl(keel::StringRef urlOrPath)
+{
+    registryUrl_ = keel::String::from(urlOrPath.trim());
+}
+
 keel::String PackageManager::readCoreVersionRef() const
 {
-    keel::String verFile = keel::path_join(detail::getNumkitPrefix(), "VERSION");
+    const keel::String verFile = keel::path_join(detail::getNumkitPrefix(), "VERSION");
     auto res = keel::fs_read_text(verFile);
     if (res.is_ok()) {
-        keel::StringRef txt = res.value().as_ref();
-        keel::usize nl = txt.find('\n');
-        keel::StringRef line = detail::trimRef((nl == keel::kInvalidIndex) ? txt : txt.substr(0, nl));
+        const keel::StringRef txt = res.value().as_ref();
+        const keel::usize nl = txt.find('\n');
+        const keel::StringRef line = detail::trimRef((nl == keel::kInvalidIndex) ? txt : txt.substr(0u, nl));
         if (!line.empty()) return keel::String::from(line);
     }
     return {};
@@ -186,10 +195,35 @@ PackageTarget PackageManager::resolveTarget(keel::StringRef input)
 {
     PackageTarget target;
     target.raw = keel::String::from(input);
+    const keel::StringRef trimmed = detail::trimRef(input);
 
-    keel::StringRef trimmed = detail::trimRef(input);
+    // 0. Check `.nkpkg` archive URL or local `.nkpkg` file path first (before splitting '@'/'#').
+    if (detail::hasArchiveExtension(trimmed)) {
+        target.isArchive = true;
+        if (detail::isRemoteHttpUrl(trimmed)) {
+            target.isUrl = true;
+            target.gitUrl = keel::String::from(trimmed);
+            target.name = stripArchiveFilenameToName(keel::path_basename(trimmed));
+        } else {
+            target.isLocal = true;
+            if constexpr (detail::hostIsWebAssembly()) {
+                if (keel::fs_is_file(trimmed)) {
+                    target.localPath = keel::path_normalize(trimmed);
+                } else {
+                    target.isLocal = false;
+                    target.isUrl = true;
+                    target.gitUrl = keel::String::from(trimmed);
+                }
+            } else {
+                auto absRes = keel::fs_absolute(trimmed);
+                target.localPath = absRes.is_ok() ? keel::move(absRes.value()) : keel::path_normalize(trimmed);
+            }
+            target.name = stripArchiveFilenameToName(keel::path_basename(trimmed));
+        }
+        target.isOfficial = isOfficialPackageName(target.name);
+        return target;
+    }
 
-    // Check for branch or tag suffix (@tag or #branch).
     keel::usize tagPos = keel::kInvalidIndex;
     if (trimmed.starts_with("git@")) {
         tagPos = trimmed.find('#');
@@ -199,38 +233,29 @@ PackageTarget PackageManager::resolveTarget(keel::StringRef input)
 
     keel::StringRef baseTarget = trimmed;
     if (tagPos != keel::kInvalidIndex) {
-        target.tagOrBranch = keel::String::from(trimmed.substr(tagPos + 1));
-        baseTarget = trimmed.substr(0, tagPos);
+        target.tagOrBranch = keel::String::from(trimmed.substr(tagPos + 1u));
+        baseTarget = trimmed.substr(0u, tagPos);
     }
 
-    // 1. Check if explicit local directory path (starts with ./, ../, /, \, or drive letter).
+    // 1. Explicit local directory path.
     if (baseTarget == "." || baseTarget == ".." ||
         baseTarget.starts_with("./") || baseTarget.starts_with(".\\") ||
         baseTarget.starts_with("../") || baseTarget.starts_with("..\\") ||
         baseTarget.starts_with("/") || baseTarget.starts_with("\\") ||
-        (baseTarget.size() >= 2 && baseTarget[1] == ':'))
+        (baseTarget.size() >= 2u && baseTarget[1u] == ':'))
     {
         target.isLocal = true;
         auto absRes = keel::fs_absolute(baseTarget);
         keel::String p = absRes.is_ok() ? keel::move(absRes.value()) : keel::path_normalize(baseTarget);
         keel::String resolvedName;
-        keel::String localManifest = keel::path_join(p, "manifest.json");
-        if (auto mfRes = keel::fs_read_text(localManifest); mfRes.is_ok()) {
-            keel::String mfName = extractJsonStringField(mfRes.value().as_ref(), "name");
-            keel::StringRef cleanMf = detail::trimRef(mfName.as_ref());
-            if (cleanMf.starts_with("numkit-")) {
-                cleanMf = cleanMf.substr(7);
-            }
-            if (detail::isValidPackageName(cleanMf)) {
-                resolvedName = keel::String::from(cleanMf);
+        const keel::String localManifest = keel::path_join(p, "manifest.json");
+        if (auto mfText = keel::fs_read_text(localManifest); mfText.is_ok()) {
+            if (auto mf = detail::parsePackageManifest(mfText.value().as_ref()); mf.is_ok()) {
+                resolvedName = mf.value().name.clone();
             }
         }
         if (resolvedName.empty()) {
-            keel::StringRef base = keel::path_basename(p);
-            if (base.starts_with("numkit-")) {
-                base = base.substr(7);
-            }
-            resolvedName = keel::String::from(base);
+            resolvedName = detail::normalizePackageName(keel::path_basename(p));
         }
         target.name = keel::move(resolvedName);
         target.isOfficial = isOfficialPackageName(target.name);
@@ -238,31 +263,27 @@ PackageTarget PackageManager::resolveTarget(keel::StringRef input)
         return target;
     }
 
-    // 2. Official NumKit prefix: numkit-<name>
-    if (baseTarget.starts_with("numkit-")) {
-        target.name = keel::String::from(baseTarget.substr(7));
+    // 2. Official prefix: numkit-<name>
+    if (baseTarget.starts_with("numkit-") && !baseTarget.contains('/')) {
+        target.name = keel::String::from(baseTarget.substr(7u));
         target.gitUrl = keel::format("https://github.com/numkit/{}.git", target.name);
         target.isOfficial = true;
         return target;
     }
 
-    // 3. Full Git URL (https://, http://, git@)
+    // 3. Full Git URL
     if (baseTarget.starts_with("https://") || baseTarget.starts_with("http://") ||
         baseTarget.starts_with("git@"))
     {
         target.gitUrl = keel::String::from(baseTarget);
         keel::StringRef n = baseTarget;
-        if (n.size() > 4 && n.ends_with(".git")) {
-            n = n.substr(0, n.size() - 4);
+        if (n.size() > 4u && n.ends_with(".git")) {
+            n = n.substr(0u, n.size() - 4u);
         }
-        keel::usize slash = detail::findLastOf(n, "/\\:");
-        keel::StringRef leaf = (slash != keel::kInvalidIndex) ? n.substr(slash + 1) : n;
-        if (leaf.starts_with("numkit-")) {
-            leaf = leaf.substr(7);
-        }
-        target.name = keel::String::from(leaf);
-        if (baseTarget.contains("github.com/numkit/") ||
-            baseTarget.contains("github.com:numkit/")) {
+        const keel::usize slash = detail::findLastOf(n, "/\\:");
+        const keel::StringRef leaf = (slash != keel::kInvalidIndex) ? n.substr(slash + 1u) : n;
+        target.name = detail::normalizePackageName(leaf);
+        if (baseTarget.contains("github.com/numkit/") || baseTarget.contains("github.com:numkit/")) {
             target.isOfficial = true;
         }
         return target;
@@ -271,80 +292,39 @@ PackageTarget PackageManager::resolveTarget(keel::StringRef input)
     // 4. GitHub shorthand: owner/repo
     if (baseTarget.contains('/')) {
         target.gitUrl = keel::format("https://github.com/{}.git", baseTarget);
-        keel::usize slash = baseTarget.rfind('/');
-        keel::StringRef owner = baseTarget.substr(0, slash);
-        keel::StringRef leaf = baseTarget.substr(slash + 1);
-        if (leaf.size() > 4 && leaf.ends_with(".git")) {
-            leaf = leaf.substr(0, leaf.size() - 4);
+        const keel::usize slash = baseTarget.rfind('/');
+        const keel::StringRef owner = baseTarget.substr(0u, slash);
+        keel::StringRef leaf = baseTarget.substr(slash + 1u);
+        if (leaf.size() > 4u && leaf.ends_with(".git")) {
+            leaf = leaf.substr(0u, leaf.size() - 4u);
         }
-        if (leaf.starts_with("numkit-")) {
-            leaf = leaf.substr(7);
-        }
-        target.name = keel::String::from(leaf);
+        target.name = detail::normalizePackageName(leaf);
         target.isOfficial = (owner == "numkit");
         return target;
     }
 
-    // 5. Bare package name: signal -> default to official numkit organization.
-    target.name = keel::String::from(baseTarget);
+    // 5. Bare package name (resolved via registry.json first, then official Git repo fallback).
+    target.name = detail::normalizePackageName(baseTarget);
     target.gitUrl = keel::format("https://github.com/numkit/{}.git", target.name);
-    target.isOfficial = true;
+    target.isOfficial = isOfficialPackageName(target.name);
     return target;
-}
-
-keel::String PackageManager::resolveRemoteRef(const PackageTarget &target, bool forceHead) const
-{
-    if (forceHead || sys::envGet("NUMKIT_HEAD") == "1") {
-        return keel::String::from("main");
-    }
-    if (!target.tagOrBranch.empty()) {
-        return target.tagOrBranch.clone();
-    }
-
-    auto gitTool = sys::findGit();
-    if (!gitTool.found) {
-        return keel::String::from("main");
-    }
-
-    auto remoteTags = fetchRemoteSemVerTags(gitTool.path, target.gitUrl);
-    if (remoteTags.empty()) {
-        return keel::String::from("main");
-    }
-
-    if (target.isOfficial) {
-        keel::String coreRef = readCoreVersionRef();
-        if (coreRef == "main") {
-            return keel::String::from("main");
-        }
-        SemVerTag coreVer;
-        if (parseSemVerTag(coreRef, coreVer)) {
-            // 1. Exact lockstep tag match.
-            for (const auto &t : remoteTags) {
-                if (t.raw == coreRef) return t.raw.clone();
-            }
-            // 2. Highest patch within the same MAJOR.MINOR series.
-            for (keel::usize i = remoteTags.size(); i > 0; --i) {
-                const auto &t = remoteTags[i - 1];
-                if (t.major == coreVer.major && t.minor == coreVer.minor) {
-                    return t.raw.clone();
-                }
-            }
-        }
-    }
-
-    // Default to the latest stable SemVer tag.
-    return remoteTags.back().raw.clone();
 }
 
 keel::String PackageManager::locateSharedLibrary(keel::StringRef buildDir, keel::StringRef name) const
 {
-    keel::StringRef ext = keel::dynlib_extension();
-    keel::String expected1 = keel::format("numkit_{}{}", name, ext);
-    keel::String expected2 = keel::format("{}{}", name, ext);
+    const keel::StringRef ext = keel::dynlib_extension();
+    const keel::StringRef pfx = keel::dynlib_prefix();
+    const keel::String expected1 = keel::format("numkit_{}{}", name, ext);
+    const keel::String expected2 = keel::format("{}{}", name, ext);
+    const keel::String expected3 = pfx.empty() ? keel::String{} : keel::format("{}numkit_{}{}", pfx, name, ext);
+    const keel::String expected4 = pfx.empty() ? keel::String{} : keel::format("{}{}{}", pfx, name, ext);
 
     keel::String found;
     keel::discard(keel::fs_walk_dir(buildDir, [&](const keel::DirEntry &entry) {
-        if (entry.is_file && (entry.name == expected1 || entry.name == expected2)) {
+        if (entry.is_file &&
+            (entry.name == expected1 || entry.name == expected2 ||
+             (!expected3.empty() && entry.name == expected3) ||
+             (!expected4.empty() && entry.name == expected4))) {
             found = keel::String::from(entry.full_path);
             return false;
         }
@@ -353,43 +333,172 @@ keel::String PackageManager::locateSharedLibrary(keel::StringRef buildDir, keel:
     return found;
 }
 
-keel::Array<InstalledPackage> PackageManager::scanInstalled(const Engine *engine) const
+keel::Array<InstalledPackage> PackageManager::scanInstalled(const Engine *engine,
+                                                            bool includeResources) const
 {
     keel::Array<InstalledPackage> pkgs;
-    if (!keel::fs_exists(modulesDir_))
+    if (!keel::fs_exists(modulesDir_)) {
         return pkgs;
+    }
 
     keel::discard(keel::fs_read_dir(modulesDir_, [&](const keel::DirEntry &entry) {
-        if (entry.is_dir) {
-            keel::String libPath = locateSharedLibrary(entry.full_path, entry.name);
-            if (!libPath.empty()) {
-                InstalledPackage p;
-                p.name = keel::String::from(entry.name);
-                p.libraryPath = keel::move(libPath);
-                keel::String mfPath = keel::path_join(entry.full_path, "manifest.json");
-                auto mfRes = keel::fs_read_text(mfPath);
-                if (mfRes.is_ok()) {
-                    keel::StringRef json = mfRes.value().as_ref();
-                    p.version = extractJsonStringField(json, "resolved_version");
-                    if (p.version.empty()) {
-                        p.version = extractJsonStringField(json, "version");
-                    }
-                    p.ref     = extractJsonStringField(json, "ref");
-                    p.commit  = extractJsonStringField(json, "commit");
-                    p.gitUrl  = extractJsonStringField(json, "git_url");
-                }
-                if (engine) {
-                    p.isLoaded = engine->pluginLoader().isLoaded(p.libraryPath);
-                }
-                pkgs.push_back(keel::move(p));
+        if (!entry.is_dir || entry.name.empty() || entry.name[0u] == '.') {
+            return true;
+        }
+        const keel::String pkgRoot = keel::String::from(entry.full_path);
+        const keel::String mfPath = keel::path_join(pkgRoot, "manifest.json");
+        keel::String libPath = locateSharedLibrary(pkgRoot, entry.name);
+
+        detail::PackageManifest mf;
+        bool hasValidMf = false;
+        if (auto mfText = keel::fs_read_text(mfPath); mfText.is_ok()) {
+            if (auto parsed = detail::parsePackageManifest(mfText.value().as_ref()); parsed.is_ok()) {
+                mf = keel::move(parsed.value());
+                hasValidMf = true;
             }
         }
+
+        if (libPath.empty() && !hasValidMf) {
+            return true;
+        }
+        if (!includeResources && hasValidMf && mf.kind == PackageKind::Resource) {
+            return true;
+        }
+
+        InstalledPackage p;
+        p.name = hasValidMf ? mf.name.clone() : keel::String::from(entry.name);
+        p.rootDir = pkgRoot.clone();
+        p.libraryPath = keel::move(libPath);
+        p.kind = hasValidMf ? mf.kind : PackageKind::Package;
+        p.description = mf.description.clone();
+        p.platform = mf.platform.empty() ? keel::String::from("any") : mf.platform.clone();
+        p.version = !mf.resolvedVersion.empty() ? mf.resolvedVersion.clone() : mf.version.clone();
+        p.ref = mf.ref.clone();
+        p.commit = mf.commit.clone();
+        p.gitUrl = mf.gitUrl.clone();
+
+        const keel::String srcDir = keel::path_join(pkgRoot, "src");
+        p.hasScripts = keel::fs_is_dir(srcDir);
+        if (!p.hasScripts && hasValidMf) {
+            for (keel::usize i = 0u; i < mf.paths.size(); ++i) {
+                if (keel::fs_is_dir(keel::path_join(pkgRoot, mf.paths[i].as_ref()))) {
+                    p.hasScripts = true;
+                    break;
+                }
+            }
+        }
+        p.hasExamples = keel::fs_is_dir(keel::path_join(pkgRoot, "examples"));
+        p.hasDocs = keel::fs_is_dir(keel::path_join(pkgRoot, "docs"));
+
+        if (engine != nullptr) {
+            if (!p.libraryPath.empty() && engine->pluginLoader().isLoaded(p.libraryPath)) {
+                p.isLoaded = true;
+            } else {
+                const keel::String staticKey = keel::format("numkit_{}", p.name);
+                if (engine->pluginLoader().isLoaded(staticKey) ||
+                    engine->pluginLoader().isLoaded(p.name.as_ref())) {
+                    p.isLoaded = true;
+                }
+            }
+            if (!p.isLoaded && p.hasScripts) {
+                if (mf.paths.empty()) {
+                    p.isLoaded = engineHasPathDir(engine, srcDir.as_ref());
+                } else {
+                    for (keel::usize i = 0u; i < mf.paths.size(); ++i) {
+                        if (engineHasPathDir(engine, keel::path_join(pkgRoot, mf.paths[i].as_ref()))) {
+                            p.isLoaded = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        pkgs.push_back(keel::move(p));
         return true;
     }));
+
     keel::sort(pkgs.begin(), pkgs.end(), [](const InstalledPackage &a, const InstalledPackage &b) {
         return a.name < b.name;
     });
     return pkgs;
+}
+
+keel::i32 PackageManager::list(keel::String &out, bool includeResources) const
+{
+    const auto pkgs = scanInstalled(nullptr, includeResources);
+    keel::format_into(out, "Installed NumKit packages ({}):\n", modulesDir_);
+    if (pkgs.empty()) {
+        out.append("  (no packages installed — run 'numkit pkg avail' to see available packages)\n");
+        return 0;
+    }
+
+    keel::format_into(out, "  {:<18}{:<14}{:<14}{:<12}LOCATION\n",
+                      "PACKAGE", "VERSION", "PLATFORM", "STATUS");
+    out.append("  ----------------  ------------  ------------  ----------  -----------------------------------\n");
+
+    for (keel::usize i = 0u; i < pkgs.size(); ++i) {
+        const InstalledPackage &p = pkgs[i];
+        const keel::StringRef ver = p.version.empty() ? keel::StringRef("-") : p.version.as_ref();
+        const keel::StringRef plat = p.platform.empty() ? keel::StringRef("any") : p.platform.as_ref();
+        const keel::StringRef loc = !p.libraryPath.empty() ? p.libraryPath.as_ref() : p.rootDir.as_ref();
+        keel::format_into(out, "  {:<18}{:<14}{:<14}{:<12}{}\n",
+                          p.name,
+                          ver,
+                          plat,
+                          p.isLoaded ? "Loaded" : "Installed",
+                          loc);
+    }
+    return 0;
+}
+
+keel::i32 PackageManager::list(bool includeResources) const
+{
+    keel::String buf;
+    const keel::i32 rc = list(buf, includeResources);
+    if (!buf.empty()) {
+        keel::print(buf);
+    }
+    return rc;
+}
+
+keel::i32 PackageManager::avail(keel::String &out, const Engine *engine) const
+{
+    const auto catalog = queryCatalog(engine, /*includeResources=*/false);
+    keel::format_into(out, "Available NumKit Packages (platform: {}):\n", currentPlatformTag());
+    keel::format_into(out, "  {:<18}{:<14}{:<22}DESCRIPTION\n", "PACKAGE", "PLATFORM", "STATUS");
+    out.append("  ----------------  ------------  --------------------  ------------------------------------------------\n");
+
+    for (keel::usize i = 0u; i < catalog.size(); ++i) {
+        const CatalogPackageInfo &c = catalog[i];
+        keel::String status;
+        if (c.isLoaded) {
+            status = keel::String::from("Loaded");
+        } else if (c.isInstalled || c.isStaticBuiltin) {
+            const keel::StringRef v = !c.installedVersion.empty() ? c.installedVersion.as_ref() : c.version.as_ref();
+            status = v.empty() ? keel::String::from("Installed") : keel::format("Installed ({})", v);
+        } else if (!c.version.empty()) {
+            status = keel::format("Available ({})", c.version);
+        } else {
+            status = keel::String::from("Available");
+        }
+        const keel::StringRef plat = c.platform.empty() ? currentPlatformTag() : c.platform.as_ref();
+        keel::format_into(out, "  {:<18}{:<14}{:<22}{}\n",
+                          c.name, plat, status, c.description);
+    }
+    out.append("\nInstall a package:  pkg install <name>   (or local .nkpkg / URL)\n"
+               "Load into session:  pkg load <name>\n");
+    return 0;
+}
+
+keel::i32 PackageManager::avail(const Engine *engine) const
+{
+    keel::String buf;
+    const keel::i32 rc = avail(buf, engine);
+    if (!buf.empty()) {
+        keel::print(buf);
+    }
+    return rc;
 }
 
 } // namespace numkit::pkg
