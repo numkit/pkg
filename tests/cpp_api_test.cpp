@@ -3,7 +3,7 @@
 
 #include <gtest/gtest.h>
 
-#include <keel/compress/zip.h>
+#include <keel/archive/zip.h>
 #include <keel/core.h>
 #include <keel/crypto/digest.h>
 #include <keel/format.h>
@@ -436,7 +436,7 @@ TEST(PackageManagerTest, SecurityRejectsZipSlipTamperedShaAndIncompatiblePlatfor
 
     // 1. Zip Slip traversal (`../evil.m`) must be rejected.
     {
-        keel::compress::ZipWriter zw;
+        keel::archive::ZipWriter zw;
         const keel::StringRef mf = "{\"name\":\"evilpkg\",\"version\":\"1.0.0\",\"platform\":\"any\"}";
         const keel::StringRef payload = "disp('pwned');";
         ASSERT_TRUE(zw.add_file("manifest.json", keel::ByteRef(reinterpret_cast<const keel::u8 *>(mf.data()), mf.size())).is_ok());
@@ -452,7 +452,7 @@ TEST(PackageManagerTest, SecurityRejectsZipSlipTamperedShaAndIncompatiblePlatfor
 
     // 2. Tampered SHA-256 sidecar must be rejected atomically.
     {
-        keel::compress::ZipWriter zw;
+        keel::archive::ZipWriter zw;
         const keel::StringRef mf = "{\"name\":\"goodpkg\",\"version\":\"1.0.0\",\"platform\":\"any\"}";
         ASSERT_TRUE(zw.add_file("manifest.json", keel::ByteRef(reinterpret_cast<const keel::u8 *>(mf.data()), mf.size())).is_ok());
         const auto zipBytes = zw.finish();
@@ -475,7 +475,7 @@ TEST(PackageManagerTest, SecurityRejectsZipSlipTamperedShaAndIncompatiblePlatfor
         const keel::String mf = keel::format(
             "{{\"name\":\"platpkg\",\"version\":\"1.0.0\",\"platform\":\"{}\"}}", otherPlat
         );
-        keel::compress::ZipWriter zw;
+        keel::archive::ZipWriter zw;
         ASSERT_TRUE(zw.add_file("manifest.json", keel::ByteRef(reinterpret_cast<const keel::u8 *>(mf.data()), mf.size())).is_ok());
         const auto zipBytes = zw.finish();
         const keel::String platArchive = keel::path_join(root, "platpkg-1.0.0.nkpkg");

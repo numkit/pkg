@@ -49,8 +49,9 @@ function(_numkit_pkg_ensure_keel_dep _var_prefix _target _dir_name _git_url _git
     FetchContent_MakeAvailable(${_pkg_lower})
 endfunction()
 
-_numkit_pkg_ensure_keel_dep(KEEL "keel::keel" "keel" "https://github.com/keelcpp/keel.git" "19b733d1cd3353813be18d1e2e939bca2d0250e6")
-_numkit_pkg_ensure_keel_dep(KEEL_COMPRESS "keel::compress" "compress" "https://github.com/keelcpp/compress.git" "619ccd21306d6fb985cdc589a97aceb82b5df918")
+_numkit_pkg_ensure_keel_dep(KEEL "keel::keel" "keel" "https://github.com/keelcpp/keel.git" "main")
+_numkit_pkg_ensure_keel_dep(KEEL_COMPRESS "keel::compress" "compress" "https://github.com/keelcpp/compress.git" "main")
+_numkit_pkg_ensure_keel_dep(KEEL_ARCHIVE "keel::archive" "archive" "https://github.com/keelcpp/archive.git" "main")
 _numkit_pkg_ensure_keel_dep(KEEL_CRYPTO "keel::crypto" "crypto" "https://github.com/keelcpp/crypto.git" "main")
 _numkit_pkg_ensure_keel_dep(KEEL_JSON "keel::json" "json" "https://github.com/keelcpp/json.git" "main")
 _numkit_pkg_ensure_keel_dep(KEEL_HTTP "keel::http" "http" "https://github.com/keelcpp/http.git" "main")
@@ -99,6 +100,7 @@ target_link_libraries(numkit_pkg
     PRIVATE
         keel::keel
         keel::compress
+        keel::archive
         keel::crypto
         keel::json
         keel::http
@@ -152,6 +154,7 @@ if(NUMKIT_PKG_BUILD_TESTS AND NUMKIT_BUILD_TESTS)
         numkit_pkg
         keel::keel
         keel::compress
+        keel::archive
         keel::crypto
         keel::json
         GTest::gtest_main

@@ -5,7 +5,7 @@
 #include "pkg_platform.hpp"
 
 #include <keel/algo.h>
-#include <keel/compress/zip.h>
+#include <keel/archive/zip.h>
 #include <keel/crypto/digest.h>
 #include <keel/format.h>
 #include <keel/fs.h>
@@ -47,7 +47,7 @@ constexpr char kHexDigits[16] = {
 }
 
 [[nodiscard]] keel::Error validateArchiveEntries(
-    const keel::compress::ZipReader &zr,
+    const keel::archive::ZipReader &zr,
     const ArchiveLimits &limits,
     bool requireManifest
 ) noexcept
@@ -60,7 +60,7 @@ constexpr char kHexDigits[16] = {
     bool hasManifest = false;
 
     for (keel::usize i = 0u; i < zr.entry_count(); ++i) {
-        const keel::compress::ZipEntry &ent = zr.entry(i);
+        const keel::archive::ZipEntry &ent = zr.entry(i);
         keel::StringRef entryPath = ent.name.as_ref();
         if (ent.is_directory()) {
             while (!entryPath.empty() && (entryPath.back() == '/' || entryPath.back() == '\\')) {
@@ -70,7 +70,7 @@ constexpr char kHexDigits[16] = {
                 return keel::Error{keel::ErrorCode::InvalidData, 0};
             }
         }
-        if (!keel::compress::is_safe_zip_path(entryPath)) {
+        if (!keel::archive::is_safe_zip_path(entryPath)) {
             return keel::Error{keel::ErrorCode::PermissionDenied, 0};
         }
         if (!ent.is_directory()) {
@@ -182,13 +182,13 @@ keel::Result<keel::Array<keel::u8>> buildArchiveBytes(keel::ArrayRef<PackEntrySp
         return entries[a].archivePath < entries[b].archivePath;
     });
 
-    keel::compress::ZipWriter zw;
+    keel::archive::ZipWriter zw;
     bool sawManifest = false;
 
     for (keel::usize k = 0u; k < order.size(); ++k) {
         const PackEntrySpec &spec = entries[order[k]];
         const keel::String normPath = normalizeArchiveEntryPath(spec.archivePath.as_ref());
-        if (!keel::compress::is_safe_zip_path(normPath.as_ref())) {
+        if (!keel::archive::is_safe_zip_path(normPath.as_ref())) {
             return keel::Error{keel::ErrorCode::InvalidArgument, 0};
         }
         if (normPath == "manifest.json") {
@@ -268,11 +268,11 @@ keel::Result<keel::String> readArchiveManifestJson(
     if (limits.maxArchiveBytes > 0u && archiveBytes.size() > limits.maxArchiveBytes) {
         return keel::Error{keel::ErrorCode::OutOfRange, 0};
     }
-    auto zrRes = keel::compress::ZipReader::open(archiveBytes);
+    auto zrRes = keel::archive::ZipReader::open(archiveBytes);
     if (zrRes.is_err()) {
         return zrRes.error();
     }
-    const keel::compress::ZipReader &zr = zrRes.value();
+    const keel::archive::ZipReader &zr = zrRes.value();
     const keel::Error valErr = validateArchiveEntries(zr, limits, /*requireManifest=*/true);
     if (valErr.is_err()) {
         return valErr;
@@ -310,11 +310,11 @@ keel::Error extractArchiveAtomically(
         return keel::Error{keel::ErrorCode::InvalidData, 0};
     }
 
-    auto zrRes = keel::compress::ZipReader::open(archiveBytes);
+    auto zrRes = keel::archive::ZipReader::open(archiveBytes);
     if (zrRes.is_err()) {
         return zrRes.error();
     }
-    const keel::compress::ZipReader &zr = zrRes.value();
+    const keel::archive::ZipReader &zr = zrRes.value();
     const keel::Error valErr = validateArchiveEntries(zr, limits, /*requireManifest=*/true);
     if (valErr.is_err()) {
         return valErr;
@@ -338,7 +338,7 @@ keel::Error extractArchiveAtomically(
         return mkStage;
     }
 
-    keel::compress::ZipExtractOptions extOpts{};
+    keel::archive::ZipExtractOptions extOpts{};
     extOpts.max_entry_bytes = limits.maxSingleEntryBytes;
     extOpts.max_total_bytes = limits.maxTotalUncompressedBytes;
     extOpts.max_entries = limits.maxEntries;
