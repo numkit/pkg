@@ -19,9 +19,9 @@ namespace {
 EM_JS(keel::u32, numkit_pkg_wasm_resolve_base_url, (keel::usize relPtr, keel::u32 relLen, keel::usize outPtr, keel::u32 outCap), {
     try {
         var rel = UTF8ToString(relPtr, relLen);
-        var base = (typeof self !== 'undefined' && self.location && self.location.href)
+        var base = (typeof self !== "undefined" && self.location && self.location.href)
             ? self.location.href
-            : '';
+            : "";
         if (!base) return 0;
         var resolved = new URL(rel, base).href;
         var bytes = new TextEncoder().encode(resolved);
