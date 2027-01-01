@@ -406,8 +406,19 @@ keel::Result<keel::String> PackageManager::openExample(
         return keel::Error{keel::ErrorCode::NotFound, 0};
     }
 
+    auto defaultWorkspaceDir = []() -> keel::String {
+        if constexpr (detail::hostIsWebAssembly()) {
+            keel::String home = keel::path_normalize(detail::getUserHomeDir());
+            keel::String proj = keel::path_normalize(keel::path_join(home.as_ref(), "projects").as_ref());
+            if (keel::fs_is_dir(proj.as_ref())) {
+                return proj;
+            }
+            return home;
+        }
+        return keel::String::from(".");
+    };
     keel::String baseWs = workspaceRoot.empty()
-        ? (detail::hostIsWebAssembly() ? keel::String::from("/workspace") : keel::String::from("."))
+        ? defaultWorkspaceDir()
         : keel::path_normalize(workspaceRoot);
     // Avoid nesting `<ws>/examples/<A>/examples/<B>` if `cwd` is already inside an `examples` directory.
     {
@@ -428,6 +439,14 @@ keel::Result<keel::String> PackageManager::openExample(
             baseWs = (tailPos == 0u)
                 ? keel::String::from("/")
                 : keel::path_normalize(slashWs.as_ref().substr(0u, tailPos));
+        }
+        if constexpr (detail::hostIsWebAssembly()) {
+            const keel::String homeNorm = keel::path_normalize(detail::getUserHomeDir());
+            if (baseWs.empty() || baseWs.as_ref() == "/" ||
+                (!homeNorm.empty() && homeNorm.as_ref() != "/" &&
+                 baseWs != homeNorm && !keel::fs_is_strict_subpath(homeNorm.as_ref(), baseWs.as_ref()))) {
+                baseWs = defaultWorkspaceDir();
+            }
         }
     }
     const keel::String dstPkgExDir = keel::path_normalize(keel::path_join(baseWs, "examples", pkg.as_ref()));

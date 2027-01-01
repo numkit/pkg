@@ -101,15 +101,14 @@ inline bool hasInstalledSdkConfig(keel::StringRef prefix)
 
 inline keel::String getNumkitPrefix()
 {
-    if constexpr (hostIsWebAssembly()) {
-        return keel::String::from("/packages");
-    }
     keel::String custom = sys::envGet("NUMKIT_PREFIX");
     if (!custom.empty()) return keel::path_normalize(custom);
-    if (auto exeDir = keel::fs_exe_dir(); exeDir.is_ok() && !exeDir->empty()) {
-        keel::String exePrefix = keel::path_normalize(keel::path_join(*exeDir, ".."));
-        if (hasInstalledSdkConfig(exePrefix)) {
-            return exePrefix;
+    if constexpr (!hostIsWebAssembly()) {
+        if (auto exeDir = keel::fs_exe_dir(); exeDir.is_ok() && !exeDir->empty()) {
+            keel::String exePrefix = keel::path_normalize(keel::path_join(*exeDir, ".."));
+            if (hasInstalledSdkConfig(exePrefix)) {
+                return exePrefix;
+            }
         }
     }
     return keel::path_join(getUserHomeDir(), ".numkit");

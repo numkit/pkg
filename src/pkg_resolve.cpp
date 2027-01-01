@@ -142,7 +142,10 @@ PackageManager::PackageManager(keel::StringRef modulesDir)
     if (!modulesDir.empty()) {
         modulesDir_ = keel::path_normalize(modulesDir);
     } else if constexpr (detail::hostIsWebAssembly()) {
-        modulesDir_ = keel::String::from("/packages");
+        keel::String custom = sys::envGet("NUMKIT_MODULES_PATH");
+        modulesDir_ = !custom.empty()
+            ? keel::path_normalize(custom)
+            : keel::path_join(prefix, "modules");
     } else {
         keel::String custom = sys::envGet("NUMKIT_MODULES_PATH");
         if (!custom.empty()) {
